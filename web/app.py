@@ -19,6 +19,7 @@ Run with `python main.py ui` (uvicorn on 127.0.0.1:8000).
 """
 
 import asyncio
+import inspect
 import json
 import re
 import sys
@@ -163,7 +164,7 @@ class ScrapeManager:
         else:
             self.push("stopping", "Stop requested: finishing the current job, then saving progress...")
 
-    def open_sign_in(self):
+    def open_sign_in(self, sources=None):
         """Open the browser profile on the sign-in pages (no scrape may be running)."""
         with self.lock:
             if self.state["running"]:
@@ -171,7 +172,7 @@ class ScrapeManager:
             if self.browser_open:
                 raise RuntimeError("The sign-in browser is already open")
             self.browser_open = True
-        self.thread = threading.Thread(target=self._login_worker, daemon=True)
+        self.thread = threading.Thread(target=self._login_worker, args=(sources,), daemon=True)
         self.thread.start()
 
     @staticmethod
@@ -228,9 +229,12 @@ class ScrapeManager:
         finally:
             loop.close()
 
-    def _login_worker(self):
+    def _login_worker(self, sources=None):
         try:
-            self._run_in_new_loop(lambda: self.login_func(on_status=self.push))
+            kwargs = {"on_status": self.push}
+            if sources and "sources" in inspect.signature(self.login_func).parameters:
+                kwargs["sources"] = sources
+            self._run_in_new_loop(lambda: self.login_func(**kwargs))
         except Exception as exc:  # noqa: BLE001 - surfaced to the UI
             self.push("error", f"Could not open the sign-in browser: {exc}")
         finally:
@@ -424,6 +428,10 @@ class ApplyRespondRequest(BaseModel):
     save_rule: bool = False
     action: str | None = None
     note: str | None = None
+
+
+class BrowserLoginRequest(BaseModel):
+    sources: list[str] | None = None
 
 
 # ============================================================
@@ -620,9 +628,12 @@ def create_app(db_url=None, manager=None, upload_dir=None, start_scheduler=False
         return {"stopping": True}
 
     @app.post("/api/browser/login")
-    def browser_login():
+    def browser_login(body: BrowserLoginRequest | None = None):
+        eng = engine()
+        sources = (body.sources if body and body.sources is not None
+                   else (storage.get_config(eng, "search", {}) or {}).get("sources"))
         try:
-            app.state.manager.open_sign_in()
+            app.state.manager.open_sign_in(sources=sources)
         except RuntimeError as exc:
             raise HTTPException(409, str(exc))
         return {"opened": True}

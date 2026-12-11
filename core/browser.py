@@ -114,6 +114,27 @@ SIGN_IN_PAGES = {
     "Naukri": "https://www.naukri.com/nlogin/login",
 }
 
+SOURCE_SIGN_IN_PAGES = {
+    "linkedin": ("LinkedIn", "https://www.linkedin.com/login"),
+    "naukri": ("Naukri", "https://www.naukri.com/nlogin/login"),
+    "google": ("Google Jobs", "https://accounts.google.com/"),
+    "indeed": ("Indeed", "https://secure.indeed.com/auth"),
+    "foundit": ("Foundit", "https://www.foundit.in/rio/login"),
+}
+
+
+def sign_in_pages_for_sources(sources=None):
+    """Return ordered {Label: url} for the given preference sources (defaults to SIGN_IN_PAGES)."""
+    if not sources:
+        return dict(SIGN_IN_PAGES)
+    pages = {}
+    for src in sources:
+        key = (src or "").strip().lower()
+        if key in SOURCE_SIGN_IN_PAGES:
+            label, url = SOURCE_SIGN_IN_PAGES[key]
+            pages[label] = url
+    return pages or dict(SIGN_IN_PAGES)
+
 
 def _browser_candidates():
     """Installed Chrome / Edge executables, Chrome first (same order as BROWSER_CHANNELS)."""
@@ -145,17 +166,22 @@ def sign_in_command(executable, urls=None):
 
 
 async def open_sign_in_browser(on_status=None, timeout_s=1800, launch=None, find_browser=None,
-                               popen=None):
-    """Open browser_profile/ on the LinkedIn + Naukri sign-in pages and wait until it is closed.
+                               popen=None, sources=None):
+    """Open browser_profile/ on the sign-in pages for `sources` (default LinkedIn + Naukri) and wait until closed.
 
     Uses the installed Chrome / Edge directly (no automation flags, so LinkedIn treats it as a
     normal browser and keeps the sign-in); Playwright is only the fallback when neither is
     installed. The user signs in (cookies are saved in browser_profile/) and closes the window;
     it is closed automatically after `timeout_s`. Never fills in credentials.
     """
+    pages = sign_in_pages_for_sources(sources)
+    urls = list(pages.values())
+    labels = ", ".join(pages.keys())
     executable = (find_browser or find_system_browser)() if launch is None else None
     if executable:
-        await _run_native_browser(executable, on_status, timeout_s, popen or subprocess.Popen)
+        await _run_native_browser(executable, on_status, timeout_s, popen or subprocess.Popen, urls=urls, labels=labels)
+    elif sources:
+        await _run_playwright_browser(on_status, timeout_s, launch, pages=pages)
     else:
         await _run_playwright_browser(on_status, timeout_s, launch)
     await _notify(on_status, "browser_closed", "Sign-in browser closed. Your sign-ins are saved for future searches.")
@@ -164,10 +190,12 @@ async def open_sign_in_browser(on_status=None, timeout_s=1800, launch=None, find
 OPENED_MESSAGE = "Sign-in browser open: sign in to LinkedIn and Naukri, then close the window."
 
 
-async def _run_native_browser(executable, on_status, timeout_s, popen):
+async def _run_native_browser(executable, on_status, timeout_s, popen, urls=None, labels="LinkedIn and Naukri"):
     PROFILE_DIR.mkdir(parents=True, exist_ok=True)
-    process = popen(sign_in_command(executable), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    await _notify(on_status, "browser_opened", OPENED_MESSAGE)
+    process = popen(sign_in_command(executable, urls=urls), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    msg = OPENED_MESSAGE if not urls or list(urls) == list(SIGN_IN_PAGES.values()) \
+        else f"Sign-in browser open: sign in to {labels}, then close the window."
+    await _notify(on_status, "browser_opened", msg)
     try:
         await asyncio.to_thread(process.wait, timeout_s)
     except subprocess.TimeoutExpired:
@@ -190,22 +218,25 @@ async def _close_gracefully(process, grace_s=15):
         process.kill()
 
 
-async def _run_playwright_browser(on_status, timeout_s, launch):
+async def _run_playwright_browser(on_status, timeout_s, launch, pages=None):
     from playwright.async_api import async_playwright
 
+    pages = pages or SIGN_IN_PAGES
     async with async_playwright() as playwright:
         context, page = await (launch or launch_context)(playwright)
         closed = asyncio.Event()
         context.on("close", lambda *_: closed.set())
         try:
-            for index, (site, url) in enumerate(SIGN_IN_PAGES.items()):
+            for index, (site, url) in enumerate(pages.items()):
                 tab = page if index == 0 else await context.new_page()
                 try:
                     await tab.goto(url, wait_until="commit")
                 except Exception as exc:  # noqa: BLE001 - a slow site must not block the other tab
                     print(f"[{site}] could not open sign-in page: {exc}")
             await page.bring_to_front()
-            await _notify(on_status, "browser_opened", OPENED_MESSAGE)
+            msg = OPENED_MESSAGE if list(pages.values()) == list(SIGN_IN_PAGES.values()) \
+                else f"Sign-in browser open: sign in to {', '.join(pages.keys())}, then close the window."
+            await _notify(on_status, "browser_opened", msg)
             try:
                 await asyncio.wait_for(closed.wait(), timeout_s)
             except asyncio.TimeoutError:

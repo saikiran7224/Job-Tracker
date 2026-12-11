@@ -315,5 +315,48 @@ def test_analytics_endpoint_and_ui_elements(client):
     assert "Candidate" not in html
     for marker in ('data-tab="pipeline"', 'data-tab="schedules"', 'data-tab="analytics"',
                    'value="indeed"', 'value="foundit"', 'value="remotive"',
-                   'id="applyModal"', 'id="remModal"', 'id="dTailor"'):
+                   'id="applyModal"', 'id="remModal"', 'id="dTailor"', 'id="signInAccounts"'):
         assert marker in html
+
+
+def test_browser_accounts_follow_search_preferences(client, monkeypatch, tmp_path):
+    from core import browser
+
+    pages = browser.sign_in_pages_for_sources(["linkedin", "indeed", "foundit", "google", "remotive"])
+    assert list(pages) == ["LinkedIn", "Indeed", "Foundit", "Google Jobs"]
+    assert pages["Indeed"] == "https://secure.indeed.com/auth"
+    assert pages["Foundit"] == "https://www.foundit.in/rio/login"
+    assert pages["Google Jobs"] == "https://accounts.google.com/"
+
+    # Native launch with custom sources uses those exact URLs
+    monkeypatch.setattr(browser, "PROFILE_DIR", tmp_path / "bp")
+    launched = []
+
+    class DoneProc:
+        def wait(self, timeout=None):
+            return 0
+
+    import asyncio
+    asyncio.run(browser.open_sign_in_browser(
+        timeout_s=5,
+        find_browser=lambda: "/usr/bin/google-chrome",
+        popen=lambda cmd, **kw: launched.append(cmd) or DoneProc(),
+        sources=["indeed", "foundit"],
+    ))
+    assert launched[0][-2:] == ["https://secure.indeed.com/auth", "https://www.foundit.in/rio/login"]
+
+    # API passes explicit sources or falls back to saved search preferences
+    seen_sources = []
+
+    async def fake_login(on_status=None, sources=None):
+        seen_sources.append(sources)
+
+    client.manager.login_func = fake_login
+    search = storage.get_config(client.engine, "search")
+    storage.set_config(client.engine, "search", {**search, "sources": ["linkedin", "indeed"]})
+    assert client.post("/api/browser/login").json() == {"opened": True}
+    _wait_for_thread(client.manager)
+    assert client.post("/api/browser/login", json={"sources": ["foundit"]}).json() == {"opened": True}
+    _wait_for_thread(client.manager)
+    assert seen_sources == [["linkedin", "indeed"], ["foundit"]]
+

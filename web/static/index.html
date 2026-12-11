@@ -768,7 +768,8 @@
       <div class="card p-5">
         <div class="section-title"><span class="ico t-ok"><i data-icon="log-in"></i></span>Browser Accounts</div>
         <div id="signInStatus" class="mut text-[12.5px] mt-1.5">Sign in to LinkedIn (needed) and Naukri (optional) once; the browser remembers you for future searches.</div>
-        <button id="signInBtn" class="btn btn-ghost mt-4"><i data-icon="external"></i>Open Browser to Sign In (LinkedIn / Naukri)</button>
+        <div id="signInAccounts" class="flex flex-wrap gap-2 mt-3"></div>
+        <button id="signInBtn" class="btn btn-ghost mt-3"><i data-icon="external"></i><span>Open Browser to Sign In (LinkedIn / Naukri)</span></button>
       </div>
 
       <div class="card p-5">
@@ -1410,21 +1411,60 @@ async function stopRun() {
   catch (err) { fail(err); }
 }
 $("#liveStop").onclick = stopRun;
-const SIGN_IN_IDLE = "Sign in to LinkedIn (needed) and Naukri (optional) once; the browser remembers you for future searches.";
-function updateSignIn(st) {
-  const b = $("#signInBtn"), busy = !!(st.browser_open || st.running);
-  b.disabled = busy;
-  $("#signInStatus").innerHTML = st.browser_open
-    ? '<span class="acc font-semibold">Browser open:</span> sign in to LinkedIn and Naukri in that window, then close it.'
-    : st.running ? "Available when no search is running." : SIGN_IN_IDLE;
+const ACCOUNT_SOURCES = {
+  linkedin: { label: "LinkedIn",    note: "needed", needsLogin: true },
+  naukri:   { label: "Naukri",      note: "optional", needsLogin: true },
+  google:   { label: "Google Jobs", note: "optional", needsLogin: true },
+  indeed:   { label: "Indeed",      note: "optional", needsLogin: true },
+  foundit:  { label: "Foundit",     note: "optional", needsLogin: true },
+  remotive: { label: "Remotive",    note: "API only · no login", needsLogin: false },
+};
+function selectedPrefSources() {
+  if (!state.config) return ["linkedin", "naukri", "google"];
+  return $$(".csrc:checked").map(x => x.value);
 }
-$("#signInBtn").onclick = async () => {
+function renderBrowserAccounts(st = state.lastStatus || {}) {
+  const srcs = selectedPrefSources();
+  const loginSrcs = srcs.filter(s => ACCOUNT_SOURCES[s] && ACCOUNT_SOURCES[s].needsLogin);
+  const busy = !!(st.browser_open || st.running);
+  $("#signInAccounts").innerHTML = srcs.map(s => {
+    const info = ACCOUNT_SOURCES[s]; if (!info) return "";
+    if (!info.needsLogin) return `<span class="tag t-neu">${esc(info.label)} · ${esc(info.note)}</span>`;
+    return `<button type="button" class="btn btn-ghost btn-sm" data-login-src="${esc(s)}" ${busy ? "disabled" : ""} title="Open ${esc(info.label)} sign-in page">
+      ${icon("log-in", "i-xs")}<span>${esc(info.label)}</span><span class="faint text-[11px]">(${esc(info.note)})</span>
+    </button>`;
+  }).join("") || '<span class="faint text-[12px]">Select sources above to see account sign-ins.</span>';
+  const b = $("#signInBtn");
+  b.disabled = busy || !loginSrcs.length;
+  const labels = loginSrcs.map(s => ACCOUNT_SOURCES[s].label);
+  const span = b.querySelector("span");
+  if (span) span.textContent = labels.length
+    ? `Open Browser to Sign In (${labels.join(" / ")})`
+    : "No browser sign-in required for selected sources";
+  $("#signInStatus").innerHTML = st.browser_open
+    ? `<span class="acc font-semibold">Browser open:</span> sign in to ${esc(labels.join(", ") || "your accounts")} in that window, then close it.`
+    : st.running ? "Available when no search is running."
+    : loginSrcs.length
+      ? `Based on your selected sources (${esc(labels.join(", "))}): sign in once and the browser remembers your session.`
+      : "None of your currently selected sources require a browser login.";
+}
+function updateSignIn(st) { renderBrowserAccounts(st); }
+async function openSignInFor(sources) {
   try {
-    await api("/api/browser/login", { method: "POST" });
-    updateSignIn({ browser_open: true });
+    await api("/api/browser/login", jsonOpts("POST", { sources }));
+    renderBrowserAccounts({ browser_open: true });
     toast("Opening the browser: sign in, then close the window");
   } catch (err) { fail(err); }
+}
+$("#signInBtn").onclick = () => {
+  const loginSrcs = selectedPrefSources().filter(s => ACCOUNT_SOURCES[s] && ACCOUNT_SOURCES[s].needsLogin);
+  openSignInFor(loginSrcs);
 };
+$("#signInAccounts").onclick = (e) => {
+  const b = e.target.closest("[data-login-src]");
+  if (b) openSignInFor([b.dataset.loginSrc]);
+};
+$$(".csrc").forEach(x => x.onchange = () => renderBrowserAccounts());
 function logLine(e) {
   // route each line to the log of the run it belongs to (also when the buffer is replayed after a reload)
   if (e.type === "run_started") {
@@ -1715,6 +1755,7 @@ async function loadConfig() {
   $("#cDays").value = String([1, 3, 7].includes(s.freshness_days) ? s.freshness_days : 1);
   $$(".csrc").forEach(x => x.checked = s.sources.includes(x.value));
   $("#cStrict").checked = !!s.strict_experience;
+  renderBrowserAccounts();
   updateRunAvailability();
   $("#filterEditors").innerHTML = FILTERS.map(([key, label, hint]) => `<div>
       <div class="tx font-semibold text-[13px]">${label}</div><p class="faint text-[12px] mt-0.5 mb-2">${hint}</p>
