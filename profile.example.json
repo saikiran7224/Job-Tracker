@@ -1,0 +1,174 @@
+{
+  "_comment": "Optional template for the Step 2 apply assistant (python main.py apply). Copy it to profile.json (git-ignored) and fill in your details. Values starting with TODO are treated as unknown: the assistant asks you in the terminal instead of submitting them. qa_rules answers may use {placeholders} from 'personal' and 'answers'; first matching rule wins. Step 1 (scraping + web UI) does not need this file.",
+  "personal": {
+    "first_name": "Your",
+    "last_name": "Name",
+    "full_name": "Your Name",
+    "email": "you@example.com",
+    "phone": "9999999999",
+    "phone_with_country_code": "+919999999999",
+    "city": "Your City",
+    "location": "Your City, India",
+    "country": "India",
+    "linkedin_url": "https://www.linkedin.com/in/your-profile",
+    "github_url": "https://github.com/your-username",
+    "portfolio_url": "",
+    "current_company": "TODO: current company",
+    "current_title": "Software Engineer",
+    "resume_path": "uploads/resumes/your_resume.pdf"
+  },
+  "answers": {
+    "total_experience": "TODO: e.g. 2",
+    "java_experience": "TODO: e.g. 2",
+    "spring_boot_experience": "TODO: e.g. 2",
+    "microservices_experience": "TODO: e.g. 1",
+    "kafka_experience": "TODO: e.g. 1",
+    "notice_period": "TODO: e.g. 30 days / Immediate",
+    "notice_period_days": "TODO: e.g. 30",
+    "current_ctc": "TODO: e.g. 400000 (annual INR)",
+    "expected_ctc": "TODO: e.g. 600000 (annual INR)",
+    "willing_to_relocate": "Yes",
+    "work_authorization": "India",
+    "authorized_to_work_in_india": "Yes",
+    "highest_education": "TODO: e.g. B.Tech, Computer Science",
+    "college": "TODO: your college",
+    "graduation_year": "TODO: e.g. 2024",
+    "cgpa": "TODO: e.g. 8.0"
+  },
+  "search": {
+    "queries": [
+      "Backend Developer",
+      "Software Engineer"
+    ],
+    "total_jobs": 50,
+    "freshness_days": 1,
+    "location": "India",
+    "sources": [
+      "linkedin",
+      "naukri",
+      "google"
+    ],
+    "max_experience_years": 2,
+    "allow_intern": false
+  },
+  "apply": {
+    "max_applies": 10,
+    "confirm_before_submit": true,
+    "delay_min_seconds": 5,
+    "delay_max_seconds": 12
+  },
+  "qa_rules": [
+    {
+      "pattern": "^\\s*first\\s*name|given\\s*name",
+      "answer": "{first_name}"
+    },
+    {
+      "pattern": "^\\s*last\\s*name|surname|family\\s*name",
+      "answer": "{last_name}"
+    },
+    {
+      "pattern": "current\\s*(company|employer|organi[sz]ation)",
+      "answer": "{current_company}"
+    },
+    {
+      "pattern": "current\\s*(job\\s*)?(title|designation|role|position)",
+      "answer": "{current_title}"
+    },
+    {
+      "pattern": "^\\s*(full\\s*|legal\\s*)?name\\s*\\*?\\s*$|^\\s*your\\s+name",
+      "answer": "{full_name}"
+    },
+    {
+      "pattern": "e-?mail",
+      "answer": "{email}"
+    },
+    {
+      "pattern": "phone|mobile|contact\\s*number",
+      "answer": "{phone}"
+    },
+    {
+      "pattern": "linkedin",
+      "answer": "{linkedin_url}"
+    },
+    {
+      "pattern": "github",
+      "answer": "{github_url}"
+    },
+    {
+      "pattern": "portfolio|personal\\s*(web)?site|^\\s*website",
+      "answer": "{portfolio_url}"
+    },
+    {
+      "pattern": "spring\\s*boot.*(year|experience)|(year|experience).*spring\\s*boot",
+      "answer": "{spring_boot_experience}"
+    },
+    {
+      "pattern": "microservice.*(year|experience)|(year|experience).*microservice",
+      "answer": "{microservices_experience}"
+    },
+    {
+      "pattern": "kafka.*(year|experience)|(year|experience).*kafka",
+      "answer": "{kafka_experience}"
+    },
+    {
+      "pattern": "\\bjava\\b.*(year|experience)|(year|experience).*\\bjava\\b",
+      "answer": "{java_experience}"
+    },
+    {
+      "pattern": "total.*experience|years\\s+of\\s+(professional\\s+|work\\s+|relevant\\s+)?experience|how\\s+many\\s+years",
+      "answer": "{total_experience}"
+    },
+    {
+      "pattern": "notice\\s*period.*days|days.*notice",
+      "answer": "{notice_period_days}"
+    },
+    {
+      "pattern": "notice\\s*period|how\\s+soon\\s+can\\s+you\\s+join|when\\s+can\\s+you\\s+(start|join)",
+      "answer": "{notice_period}"
+    },
+    {
+      "pattern": "current\\s*(ctc|salary|compensation|annual)",
+      "answer": "{current_ctc}"
+    },
+    {
+      "pattern": "expected\\s*(ctc|salary|compensation)|salary\\s*expectation",
+      "answer": "{expected_ctc}"
+    },
+    {
+      "pattern": "relocat",
+      "answer": "{willing_to_relocate}"
+    },
+    {
+      "pattern": "authori[sz]ed\\s+to\\s+work\\s+in\\s+india|eligible\\s+to\\s+work\\s+in\\s+india",
+      "answer": "{authorized_to_work_in_india}"
+    },
+    {
+      "pattern": "require.*(visa\\s*)?sponsorship.*india",
+      "answer": "No"
+    },
+    {
+      "pattern": "current\\s*(city|location)|where\\s+are\\s+you\\s+(currently\\s+)?(located|based)|^\\s*city\\b|^\\s*location\\b",
+      "answer": "{city}"
+    },
+    {
+      "pattern": "^\\s*country\\b",
+      "answer": "{country}"
+    },
+    {
+      "pattern": "highest\\s*(degree|qualification|education)|^\\s*degree\\b",
+      "answer": "{highest_education}"
+    },
+    {
+      "pattern": "^\\s*(school|college|university)\\b",
+      "answer": "{college}"
+    },
+    {
+      "pattern": "graduation\\s*year|year\\s+of\\s+(graduation|passing)",
+      "answer": "{graduation_year}"
+    },
+    {
+      "pattern": "\\bc?gpa\\b",
+      "answer": "{cgpa}"
+    }
+  ]
+}

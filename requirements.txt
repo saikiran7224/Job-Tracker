@@ -1,0 +1,23 @@
+# JobHunt (Step 1): Python 3.11+
+# Versions below are the ones the test suite was run with.
+# After installing, also run:  python -m playwright install chromium
+
+# Web portal
+fastapi==0.165.2
+uvicorn==0.56.0
+python-multipart==0.0.34
+
+# Database: built-in sqlite3 by default; MySQL optional via pure-Python PyMySQL
+pymysql==1.2.0
+
+# Resume parsing, Excel export, HTTP (optional Gemini)
+pymupdf==1.28.2
+pypdf==6.19.0
+openpyxl==3.1.5
+httpx==0.28.1
+
+# Browser automation (LinkedIn / Naukri / Google Jobs)
+playwright==1.64.1
+
+# Tests
+pytest==9.1.1

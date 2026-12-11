@@ -1,0 +1,319 @@
+"""Comprehensive unit & API tests for all 7 new features."""
+
+import json
+import threading
+import time
+from datetime import date, datetime, timedelta, timezone
+
+import httpx
+import pytest
+from fastapi.testclient import TestClient
+
+from apply import assistant
+from conftest import JAVA_SKILLS, make_job
+from core import analytics, pipeline, scheduler, storage, tailoring
+from core.matcher import MatchRules
+from scrapers import ScrapeContext, SearchOptions, foundit, indeed, remotive, runner
+from test_web_app import fake_run
+from web.app import ScrapeManager, _wait_for_thread, create_app
+
+
+@pytest.fixture
+def client(tmp_path, monkeypatch):
+    monkeypatch.setattr(storage, "PROFILE_FILE", tmp_path / "no_profile.json")
+    db_url = f"sqlite:///{(tmp_path / 'feat.db').as_posix()}"
+
+    async def fake_apply(engine, jobs, profile, auto_submit, bridge):
+        job = jobs[0]
+        bridge.emit("apply_job_started", f"Assisting {job['title']}", current=1, total=len(jobs), job=job)
+        reply = bridge.request_prompt("question", "What is your notice period?",
+                                      question="What is your notice period?", job=job)
+        if reply.get("save_rule") and reply.get("answer"):
+            bridge.save_qa_rule(r"notice\s*period", reply["answer"])
+        storage.set_apply_status(engine, job["id"], "APPLIED", f"Answered {reply.get('answer')}")
+        bridge.emit("apply_job_done", f"{job['title']} -> APPLIED", job_id=job["id"], job_status="APPLIED")
+        return {"APPLIED": 1}
+
+    manager = ScrapeManager(run_func=fake_run, apply_func=fake_apply)
+    app = create_app(db_url=db_url, manager=manager, upload_dir=tmp_path / "uploads")
+    with TestClient(app) as tc:
+        tc.manager = manager
+        tc.engine = storage.connect(db_url)
+        yield tc
+
+
+# ============================================================
+# 1. MORE JOB SOURCES (Indeed, Foundit, Remotive)
+# ============================================================
+
+def test_indeed_and_foundit_helpers(engine):
+    ctx = ScrapeContext(engine=engine, opts=SearchOptions(days=3, exp=2, location="Bengaluru"),
+                        rules=MatchRules(skills=JAVA_SKILLS), seen=storage.SeenCache())
+    url_in = indeed.search_url("Java Developer", ctx.opts, page_number=2)
+    assert "in.indeed.com/jobs" in url_in and "fromage=3" in url_in and "start=10" in url_in
+    url_us = indeed.search_url("Java Developer", SearchOptions(location="Remote USA"))
+    assert "www.indeed.com/jobs" in url_us
+    assert indeed.canonical_job_url("https://in.indeed.com/rc/clk?jk=abc123&fccid=99") == \
+        "https://in.indeed.com/viewjob?jk=abc123"
+
+    assert indeed.card_skip_reason(ctx, {"title": "Senior Java Developer", "job_url": "https://x"}) is not None
+    assert indeed.card_skip_reason(ctx, {"title": "Java Developer", "job_url": "https://in.indeed.com/viewjob?jk=1",
+                                         "snippet": "5-8 years experience"}) is not None
+    assert indeed.card_skip_reason(ctx, {"title": "Java Developer", "job_url": "https://in.indeed.com/viewjob?jk=1",
+                                         "snippet": "1-2 years experience"}) is None
+
+    f_url = foundit.search_url("Java Developer", ctx.opts, page_number=2)
+    assert "foundit.in/srp/results" in f_url and "start=20" in f_url and "jobFreshness=3" in f_url
+    assert foundit.card_skip_reason(ctx, {"title": "Java Developer", "job_url": "https://f/1",
+                                          "experience": "4-7 Yrs"}) is not None
+    assert foundit.card_skip_reason(ctx, {"title": "Java Developer", "job_url": "https://f/1",
+                                          "experience": "0-2 Yrs"}) is None
+
+
+def test_remotive_api_scraper_saves_and_filters(engine):
+    storage.seed_defaults(engine)
+    storage.set_config(engine, "skills", JAVA_SKILLS)
+    now_iso = datetime.now(timezone.utc).isoformat()
+    old_iso = (datetime.now(timezone.utc) - timedelta(days=20)).isoformat()
+    payload = {
+        "jobs": [
+            {
+                "title": "Java Backend Developer",
+                "company_name": "RemoteCo",
+                "candidate_required_location": "Worldwide",
+                "url": "https://remotive.com/remote-jobs/101",
+                "publication_date": now_iso,
+                "tags": ["Java", "Spring Boot", "Microservices", "Docker"],
+                "salary": "$90k",
+                "description": "<p>Build <b>Java</b> and <b>Spring Boot</b> microservices. 1-2 years experience.</p>",
+            },
+            {
+                "title": "Senior Java Architect",
+                "company_name": "BigCo",
+                "url": "https://remotive.com/remote-jobs/102",
+                "publication_date": now_iso,
+                "description": "10+ years",
+            },
+            {
+                "title": "Java Developer Old",
+                "company_name": "OldCo",
+                "url": "https://remotive.com/remote-jobs/103",
+                "publication_date": old_iso,
+                "description": "1 year",
+            },
+        ]
+    }
+    transport = httpx.MockTransport(lambda req: httpx.Response(200, json=payload))
+
+    async def _run():
+        ctx = ScrapeContext(engine=engine, opts=SearchOptions(days=3, exp=2),
+                            rules=storage.load_rules(engine), seen=storage.SeenCache.load(engine))
+        async with httpx.AsyncClient(transport=transport) as http:
+            return await remotive.scrape(None, ctx, ["Java Developer"], 5, client=http)
+
+    import asyncio
+    saved = asyncio.run(_run())
+    assert saved == 1
+    rows = storage.query_jobs(engine, {"view": "all"})["items"]
+    assert len(rows) == 1 and rows[0]["source"] == "remotive" and rows[0]["salary_text"] == "$90k"
+
+
+def test_runner_supports_new_sources(engine, monkeypatch):
+    assert {"linkedin", "naukri", "google", "indeed", "foundit", "remotive"} <= set(runner.SOURCES)
+    # Remotive-only run should not invoke Playwright at all
+    storage.seed_defaults(engine)
+    storage.set_config(engine, "skills", JAVA_SKILLS)
+
+    async def fake_remotive(page, ctx, queries, limit):
+        assert page is None
+        return 0
+
+    monkeypatch.setattr("scrapers.remotive.scrape", fake_remotive)
+    import asyncio
+    summary = asyncio.run(runner.run_scrape(engine, {
+        "sources": ["remotive"], "queries": ["Java Developer"],
+        "total": 5, "days": 1, "exp": 2, "location": "Remote",
+    }))
+    assert summary["status"] == "COMPLETED" and summary["by_source"] == {"remotive": 0}
+
+
+# ============================================================
+# 2 & 7. JOB PIPELINE DASHBOARD + REMINDERS
+# ============================================================
+
+def test_pipeline_stages_and_reminders_api(client):
+    storage.save_evaluated(client.engine, make_job(job_url="https://pipe/1", title="Java Dev", company="Acme"))
+    job_id = client.get("/api/jobs").json()["items"][0]["id"]
+
+    # Move to SHORTLISTED -> INTERVIEW -> REJECTED
+    res = client.patch(f"/api/jobs/{job_id}/pipeline", json={
+        "pipeline_stage": "SHORTLISTED", "notes": "Great team", "salary_text": "12 LPA", "contact_person": "Priya"
+    })
+    assert res.status_code == 200
+    assert res.json()["pipeline_stage"] == "SHORTLISTED" and res.json()["apply_status"] == "NEW"
+
+    res2 = client.patch(f"/api/jobs/{job_id}/pipeline", json={"pipeline_stage": "INTERVIEW"})
+    assert res2.status_code == 200
+    assert res2.json()["pipeline_stage"] == "INTERVIEW" and res2.json()["apply_status"] == "APPLIED"
+    assert res2.json()["applied_at"] is not None
+
+    board = client.get("/api/pipeline").json()
+    assert board["counts"]["INTERVIEW"] == 1 and board["items"][0]["contact_person"] == "Priya"
+
+    # Reminders: create due-today, snooze, mark done, delete
+    today_due = f"{date.today().isoformat()} 10:00"
+    rem = client.post("/api/reminders", json={
+        "title": "Follow up with Priya", "due_at": today_due, "job_id": job_id, "reminder_type": "interview"
+    }).json()
+    assert rem["job_id"] == job_id and rem["is_done"] is False
+    assert client.get("/api/meta").json()["due_reminders"] == 1
+
+    board2 = client.get("/api/pipeline").json()
+    assert board2["items"][0]["next_reminder"]["id"] == rem["id"]
+
+    snoozed = client.patch(f"/api/reminders/{rem['id']}", json={"snooze_days": 5}).json()
+    assert snoozed["due_at"][:10] > date.today().isoformat()
+
+    done = client.patch(f"/api/reminders/{rem['id']}", json={"is_done": True}).json()
+    assert done["is_done"] is True and done["completed_at"] is not None
+    assert client.get("/api/reminders").json() == []
+    assert len(client.get("/api/reminders?include_done=true").json()) == 1
+
+    assert client.delete(f"/api/reminders/{rem['id']}").json()["deleted"] is True
+    assert client.patch(f"/api/jobs/{job_id}/pipeline", json={"pipeline_stage": "BOGUS"}).status_code == 400
+
+
+# ============================================================
+# 3. RESUME & COVER-LETTER TAILORING
+# ============================================================
+
+def test_tailoring_generate_edit_and_export(client, resume_pdf):
+    pdf = resume_pdf.read_bytes()
+    client.post("/api/resumes/upload", files={"file": ("cv.pdf", pdf, "application/pdf")})
+    client.put("/api/config/candidate", json={"value": {"full_name": "Jane Doe", "email": "jane@example.com"}})
+    storage.save_evaluated(client.engine, make_job(
+        job_url="https://tailor/1",
+        title="Java Spring Boot Developer",
+        company="CloudScale",
+        description="Looking for Java, Spring Boot, Microservices, Kubernetes, and GraphQL experience.",
+    ))
+    job_id = client.get("/api/jobs").json()["items"][0]["id"]
+
+    doc = client.post(f"/api/jobs/{job_id}/tailor", json={"tone": "concise", "use_ai": False}).json()
+    assert doc["ats_score"] > 0
+    assert "Java" in doc["matched_skills"] and "Spring Boot" in doc["matched_skills"]
+    assert "Kubernetes" in doc["missing_skills"]
+    assert "CloudScale" in doc["cover_letter"] and "Jane Doe" in doc["cover_letter"]
+    assert len(doc["suggestions"]) >= 2
+
+    edited = client.put(f"/api/tailored/{doc['id']}", json={"cover_letter": "Custom Cover Letter Body"}).json()
+    assert edited["cover_letter"] == "Custom Cover Letter Body"
+    assert len(client.get(f"/api/jobs/{job_id}/tailored").json()) == 1
+
+    pdf_res = client.get(f"/api/tailored/{doc['id']}/download?format=pdf")
+    assert pdf_res.status_code == 200 and pdf_res.content.startswith(b"%PDF")
+    txt_res = client.get(f"/api/tailored/{doc['id']}/download?format=txt")
+    assert txt_res.status_code == 200 and b"Custom Cover Letter Body" in txt_res.content
+
+
+# ============================================================
+# 4. SCHEDULED JOB SEARCHES
+# ============================================================
+
+def test_schedules_crud_and_scheduler_tick(client):
+    search = storage.get_config(client.engine, "search")
+    storage.set_config(client.engine, "search", {**search, "queries": ["Java Developer"]})
+
+    now = datetime(2026, 12, 10, 8, 30, 0)
+    nxt = scheduler.compute_next_run("daily", "09:00", now=now)
+    assert nxt == "2026-12-10 09:00:00"
+    nxt_week = scheduler.compute_next_run("weekly", "09:00", day_of_week=0, now=now)
+    assert nxt_week > "2026-12-10 09:00:00"
+
+    created = client.post("/api/schedules", json={
+        "name": "Morning Sweep", "kind": "jobs", "frequency": "daily",
+        "time_of_day": "09:00", "params": {"sources": ["naukri"], "total": 10}, "enabled": True,
+    }).json()
+    assert created["enabled"] is True and created["next_run_at"]
+
+    paused = client.patch(f"/api/schedules/{created['id']}", json={"enabled": False}).json()
+    assert paused["enabled"] is False and paused["next_run_at"] is None
+
+    resumed = client.patch(f"/api/schedules/{created['id']}", json={"enabled": True}).json()
+    assert resumed["enabled"] is True and resumed["next_run_at"] is not None
+
+    # Force next_run_at into the past and tick SearchScheduler
+    client.engine.execute("UPDATE schedules SET next_run_at = '2026-01-01 00:00:00' WHERE id = ?", (created["id"],))
+    sched = scheduler.SearchScheduler(lambda: client.engine, client.manager)
+    triggered = sched.tick()
+    assert triggered == created["id"]
+    _wait_for_thread(client.manager)
+    assert client.get("/api/jobs").json()["total"] == 1
+
+    # Manual Run Now
+    run_now = client.post(f"/api/schedules/{created['id']}/run")
+    assert run_now.status_code == 200 and run_now.json()["started"] is True
+    _wait_for_thread(client.manager)
+
+    assert client.delete(f"/api/schedules/{created['id']}").json()["deleted"] is True
+
+
+# ============================================================
+# 5. WEB APPLICATION ASSISTANT
+# ============================================================
+
+def test_web_application_assistant_interactive_flow(client, resume_pdf):
+    client.post("/api/resumes/upload", files={"file": ("cv.pdf", resume_pdf.read_bytes(), "application/pdf")})
+    storage.save_evaluated(client.engine, make_job(job_url="https://apply/1", source="naukri", title="Java Dev"))
+    job_id = client.get("/api/jobs").json()["items"][0]["id"]
+
+    res = client.post("/api/apply/start", json={"job_ids": [job_id]})
+    assert res.status_code == 200 and res.json()["count"] == 1
+
+    # Wait briefly for fake_apply to emit the question prompt
+    deadline = time.time() + 5
+    st = {}
+    while time.time() < deadline:
+        st = client.get("/api/apply/status").json()
+        if st.get("apply_prompt"):
+            break
+        time.sleep(0.05)
+    assert st["apply_prompt"]["kind"] == "question"
+    assert "notice period" in st["apply_prompt"]["question"].lower()
+
+    rep = client.post("/api/apply/respond", json={"answer": "30 days", "save_rule": True})
+    assert rep.status_code == 200 and rep.json()["accepted"] is True
+    _wait_for_thread(client.manager)
+
+    job = client.get(f"/api/jobs/{job_id}").json()
+    assert job["apply_status"] == "APPLIED" and "30 days" in (job["notes"] or "")
+    rules = client.get("/api/config").json()["qa_rules"]
+    assert any(r["answer"] == "30 days" for r in rules)
+
+
+# ============================================================
+# 6. ANALYTICS & UI PARITY
+# ============================================================
+
+def test_analytics_endpoint_and_ui_elements(client):
+    storage.save_evaluated(client.engine, make_job(job_url="https://an/1", source="linkedin", match_score=90))
+    storage.save_evaluated(client.engine, make_job(job_url="https://an/2", source="remotive", match_score=75,
+                                                   resume_fit="GOOD_MATCH"))
+    j1 = client.get("/api/jobs").json()["items"][0]["id"]
+    client.patch(f"/api/jobs/{j1}/pipeline", json={"pipeline_stage": "INTERVIEW"})
+
+    an = client.get("/api/analytics?days=30").json()
+    assert an["summary"]["total_jobs"] == 2
+    assert an["summary"]["applied"] == 1
+    assert an["summary"]["interview"] == 1
+    assert an["summary"]["response_rate"] == 100.0
+    assert {r["source"] for r in an["by_source"]} == {"linkedin", "remotive"}
+    assert len(an["daily_activity"]) == 30
+    assert len(an["score_buckets"]) == 4
+
+    html = client.get("/").text
+    assert "Candidate" not in html
+    for marker in ('data-tab="pipeline"', 'data-tab="schedules"', 'data-tab="analytics"',
+                   'value="indeed"', 'value="foundit"', 'value="remotive"',
+                   'id="applyModal"', 'id="remModal"', 'id="dTailor"'):
+        assert marker in html

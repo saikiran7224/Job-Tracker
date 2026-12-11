@@ -1,0 +1,29 @@
+# Saved browser session & cookies (NEVER commit)
+browser_profile/
+
+# Local data: scraped jobs database, Excel exports, uploaded resumes
+output/
+uploads/
+*.db
+*.db-shm
+*.db-wal
+*.xlsx
+*.pdf
+
+# Personal settings & secrets
+.env
+profile.json
+
+# Python & test caches
+__pycache__/
+*.py[cod]
+.pytest_cache/
+venv/
+.venv/
+
+# IDE / OS
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
+*.log
